@@ -1,0 +1,106 @@
+name: Deploy to Hostinger
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.1'
+        extensions: mbstring, dom, fileinfo, mysql, redis
+        
+    - name: Install dependencies
+      run: |
+        cd backend
+        composer install --no-dev --optimize-autoloader
+        cd ../web-portal
+        composer install --no-dev --optimize-autoloader
+        
+    - name: Build Flutter app
+      uses: subosito/flutter-action@v2
+      with:
+        flutter-version: '3.16.0'
+        channel: 'stable'
+        
+    - name: Get Flutter dependencies
+      run: |
+        cd mobile
+        flutter pub get
+        
+    - name: Build APK
+      run: |
+        cd mobile
+        flutter build apk --release
+        
+    - name: Deploy to Hostinger
+      uses: appleboy/ssh-action@v1.0.0
+      with:
+        host: ${{ secrets.HOSTINGER_HOST }}
+        username: ${{ secrets.HOSTINGER_USERNAME }}
+        key: ${{ secrets.HOSTINGER_SSH_KEY }}
+        port: 22
+        script: |
+          # Update code
+          cd /var/www/studentlink-main
+          git pull origin main
+          
+          # Backend deployment
+          cd backend
+          composer install --no-dev --optimize-autoloader
+          php artisan migrate --force
+          php artisan config:cache
+          php artisan route:cache
+          php artisan view:cache
+          
+          # Web portal deployment
+          cd ../web-portal
+          composer install --no-dev --optimize-autoloader
+          php artisan migrate --force
+          php artisan config:cache
+          php artisan route:cache
+          php artisan view:cache
+          
+          # Set permissions
+          sudo chown -R www-data:www-data /var/www/studentlink-main
+          sudo chmod -R 755 /var/www/studentlink-main
+          
+          # Restart services
+          sudo systemctl restart php8.1-fpm
+          sudo systemctl restart nginx
+          
+    - name: Upload APK to releases
+      uses: actions/upload-artifact@v3
+      with:
+        name: studentlink-apk
+        path: mobile/build/app/outputs/flutter-apk/app-release.apk
+        
+    - name: Create Release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: v${{ github.run_number }}
+        release_name: Release v${{ github.run_number }}
+        body: |
+          ## StudentLink Release v${{ github.run_number }}
+          
+          ### Changes
+          - Automated deployment to Hostinger
+          - Backend API updates
+          - Web portal updates
+          - Mobile app APK build
+          
+          ### Download
+          Download the latest APK from the artifacts section.
+        draft: false
+        prerelease: false
